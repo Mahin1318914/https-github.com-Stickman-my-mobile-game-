@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>Stickman Fight</title>
+  <style>
+    html,body{margin:0;height:100%;background:#0b1020;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;overflow:hidden}
+    #wrap{position:fixed;inset:0;display:flex;flex-direction:column}
+    #top{
+      display:flex;gap:10px;align-items:center;justify-content:space-between;
+      padding:10px 12px;background:rgba(0,0,0,.35);backdrop-filter:blur(8px)
+    }
+    #bars{display:flex;gap:10px;align-items:center;flex:1}
+    .bar{height:14px;flex:1;background:rgba(255,255,255,.12);border-radius:999px;overflow:hidden}
+    .fill{height:100%;width:100%}
+    #p1{background:#2b5cff}
+    #p2{background:#ff3355}
+    #status{font-size:13px;opacity:.95;white-space:nowrap}
+    #gameWrap{flex:1;display:flex;align-items:center;justify-content:center;position:relative}
+    canvas{width:min(980px,100vw);height:min(560px,60vh);max-height:60vh;border-radius:18px;box-shadow:0 16px 60px rgba(0,0,0,.45);touch-action:none}
+    #controls{
+      position:fixed;left:0;right:0;bottom:0;
+      display:flex;justify-content:space-between;gap:16px;
+      padding:14px 14px 18px;
+      background:linear-gradient(to top, rgba(0,0,0,.55), rgba(0,0,0,0));
+      pointer-events:none;
+    }
+    .pad{display:flex;gap:10px;pointer-events:auto}
+    button{
+      border:0;border-radius:16px;min-width:64px;min-height:56px;
+      padding:10px 14px;font-weight:800;color:#fff;
+      background:rgba(24,34,74,.92);
+      box-shadow:0 10px 30px rgba(0,0,0,.35);
+      user-select:none;-webkit-user-select:none;
+    }
+    button:active{transform:translateY(1px)}
+    .big{min-width:84px}
+    .atk{background:rgba(43,92,255,.92)}
+    .atk2{background:rgba(255,51,85,.92)}
+    #hint{
+      position:absolute;bottom:10px;left:50%;transform:translateX(-50%);
+      font-size:12px;opacity:.9;background:rgba(0,0,0,.35);padding:8px 12px;border-radius:999px;
+      backdrop-filter:blur(8px);
+    }
+  </style>
+</head>
+<body>
+<div id="wrap">
+  <div id="top">
+    <div id="bars">
+      <div class="bar"><div id="hp1" class="fill" style="background:#2b5cff"></div></div>
+      <div class="bar"><div id="hp2" class="fill" style="background:#ff3355"></div></div>
+    </div>
+    <div id="status">Stickman Fight • First to KO</div>
+    <button id="restart" class="big" style="background:#18224a">Restart</button>
+  </div>
+
+  <div id="gameWrap">
+    <canvas id="c"></canvas>
+    <div id="hint">Mobile: use buttons • PC: A/D move, W jump, J punch, K kick</div>
+  </div>
+
+  <div id="controls">
+    <div class="pad">
+      <button id="left">◀</button>
+      <button id="right">▶</button>
+      <button id="jump" class="big">⤒</button>
+    </div>
+    <div class="pad">
+      <button id="punch" class="atk big">Punch</button>
+      <button id="kick" class="atk2 big">Kick</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+
+  const hp1El = document.getElementById("hp1");
+  const hp2El = document.getElementById("hp2");
+  const statusEl = document.getElementById("status");
+  const restartBtn = document.getElementById("restart");
+
+  // Buttons
+  const btnLeft = document.getElementById("left");
+  const btnRight = document.getElementById("right");
+  const btnJump = document.getElementById("jump");
+  const btnPunch = document.getElementById("punch");
+  const btnKick = document.getElementById("kick");
+
+  // Hi-DPI resize
+  function resize(){
+    const dpr = Math.max(1, Math.min(3, devicePixelRatio || 1));
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = Math.floor(rect.width * dpr);
+    canvas.height = Math.floor(rect.height * dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  addEventListener("resize", resize, {passive:true});
+  setTimeout(resize, 50);
+
+  // World
+  const W = () => canvas.getBoundingClientRect().width;
+  const H = () => canvas.getBoundingClientRect().height;
+
+  const groundY = () => H() * 0.86;
+
+  const keys = new Set();
+  addEventListener("keydown", (e)=>{
+    const k = e.key.toLowerCase();
+    if (["a","d","w","j","k"].includes(k)) e.preventDefault();
+    keys.add(k);
+  });
+  addEventListener("keyup", (e)=> keys.delete(e.key.toLowerCase()));
+
+  function hold(btn, onDown, onUp){
+    const down = (e)=>{ e.preventDefault(); onDown(); };
+    const up = (e)=>{ e.preventDefault(); onUp?.(); };
+    btn.addEventListener("pointerdown", down);
+    btn.addEventListener("pointerup", up);
+    btn.addEventListener("pointercancel", up);
+    btn.addEventListener("pointerleave", up);
+  }
+
+  const touch = { left:false, right:false };
+  hold(btnLeft, ()=> touch.left=true, ()=> touch.left=false);
+  hold(btnRight, ()=> touch.right=true, ()=> touch.right=false);
+
+  btnJump.addEventListener("pointerdown", (e)=>{ e.preventDefault(); playerJump(p1); });
+  btnPunch.addEventListener("pointerdown", (e)=>{ e.preventDefault(); playerAttack(p1, "punch"); });
+  btnKick.addEventListener("pointerdown", (e)=>{ e.preventDefault(); playerAttack(p1, "kick"); });
+
+  // Fighters
+  function makeFighter(x, facing){
+    return {
+      x, y: groundY(), vx:0, vy:0,
+      facing, // 1 right, -1 left
+      hp: 100,
+      stun: 0,
+      onGround: true,
+      atk: null, // {type, t, hitDone}
+    };
+  }
+
+  let p1, p2, lastTime, over;
+
+  function reset(){
+    p1 = makeFighter(W()*0.28, 1);
+    p2 = makeFighter(W()*0.72, -1);
+    lastTime = performance.now();
+    over = false;
+    statusEl.textContent = "Stickman Fight • First to KO";
+    updateUI();
+  }
+
+  function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+
+  function updateUI(){
+    hp1El.style.width = clamp(p1.hp,0,100) + "%";
+    hp2El.style.width = clamp(p2.hp,0,100) + "%";
+  }
+
+  function playerJump(p){
+    if (over) return;
+    if (p.onGround && p.stun<=0){
+      p.vy = -520;
+      p.onGround = false;
+    }
+  }
+
+  function playerAttack(p, type){
+    if (over) return;
+    if (p.stun>0) return;
+    if (p.atk) return;
+    p.atk = { type, t: 0, hitDone: false };
+  }
+
+  function attackSpec(type){
+    // tweak values for feel
+    if (type==="punch") return { wind:0.06, active:0.12, recover:0.18, range:70, damage:10, knock:180 };
+    return { wind:0.10, active:0.14, recover:0.22, range:88, damage:16, knock:260 };
+  }
+
+  function applyAttack(attacker, defender){
+    const a = attacker.atk;
+    const spec = attackSpec(a.type);
+    const dist = Math.abs(attacker.x - defender.x);
+    const facingOk = (defender.x - attacker.x) * attacker.facing > 0; // defender in front
+    if (!a.hitDone && a.t > spec.wind && a.t < spec.wind + spec.active && dist < spec.range && facingOk){
+      a.hitDone = true;
+      defender.hp -= spec.damage;
+      defender.stun = 0.22;
+      defender.vx += attacker.facing * spec.knock;
+      defender.vy -= 120;
+      defender.onGround = false;
+      if (defender.hp <= 0){
+        defender.hp = 0;
+        over = true;
+        statusEl.textContent = attacker === p1 ? "You win! 🥊" : "You lose! 😵";
+      }
+      updateUI();
+    }
+  }
+
+  function step(dt){
+    const g = 1400;
+    const maxSpeed = 320;
+
+    // update facing based on positions
+    if (p2.x > p1.x){ p1.facing = 1; p2.facing = -1; }
+    else { p1.facing = -1; p2.facing = 1; }
+
+    // P1 input (mobile + keyboard)
+    let move = 0;
+    if (keys.has("a") || touch.left) move -= 1;
+    if (keys.has("d") || touch.right) move += 1;
+
+    if (keys.has("w")) { keys.delete("w"); playerJump(p1); }
+    if (keys.has("j")) { keys.delete("j"); playerAttack(p1,"punch"); }
+    if (keys.has("k")) { keys.delete("k"); playerAttack(p1,"kick"); }
+
+    if (!over){
+      // Player movement (disabled during stun)
+      if (p1.stun<=0){
+        p1.vx += move * 1600 * dt;
+      } else {
+        p1.vx *= Math.pow(0.03, dt);
+      }
+    }
+
+    // Simple AI for P2
+    if (!over){
+      const dist = p2.x - p1.x;
+      const ad = Math.abs(dist);
+
+      // approach/retreat
+      const want = (ad > 120) ? -Math.sign(dist) : 0;
+      if (p2.stun<=0){
+        p2.vx += want * 1300 * dt;
+      }
+
+      // jump sometimes to dodge
+      if (p2.onGround && p2.stun<=0 && Math.random() < 0.006 && ad < 220){
+        p2.vy = -520;
+        p2.onGround = false;
+      }
+
+      // attack logic
+      if (p2.stun<=0 && !p2.atk){
+        if (ad < 78 && Math.random() < 0.06) playerAttack(p2, "punch");
+        if (ad < 95 && Math.random() < 0.035) playerAttack(p2, "kick");
+      }
+    }
+
+    // integrate physics for each fighter
+    for (const p of [p1,p2]){
+      // clamps
+      p.vx = clamp(p.vx, -maxSpeed, maxSpeed);
+
+      // friction
+      const fric = p.onGround ? 10 : 2;
+      p.vx *= Math.pow(1/(1+fric), dt);
+
+      // gravity
+      p.vy += g * dt;
+
+      // apply
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      // ground collide
+      const gy = groundY();
+      if (p.y >= gy){
+        p.y = gy;
+        p.vy = 0;
+        p.onGround = true;
+      }
+
+      // walls
+      p.x = clamp(p.x, 50, W()-50);
+
+      // timers
+      p.stun = Math.max(0, p.stun - dt);
+      if (p.atk){
+        p.atk.t += dt;
+        const spec = attackSpec(p.atk.type);
+        if (p.atk.t > spec.wind + spec.active + spec.recover){
+          p.atk = null;
+        }
+      }
+    }
+
+    // resolve attacks
+    if (p1.atk) applyAttack(p1, p2);
+    if (p2.atk) applyAttack(p2, p1);
+  }
+
+  // Stickman drawing
+  function line(x1,y1,x2,y2,w){
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(x1,y1);
+    ctx.lineTo(x2,y2);
+    ctx.stroke();
+  }
+
+  function drawFighter(p, color){
+    const scale = 1;
+    const base = 64 * scale;
+    const headR = 14 * scale;
+
+    const x = p.x, y = p.y;
+    const hipY = y - 30*scale;
+    const chestY = y - 62*scale;
+    const neckY = y - 74*scale;
+
+    // shadow
+    ctx.globalAlpha = 0.25;
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    ctx.ellipse(x, y+6, 26, 10, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // body
+    ctx.strokeStyle = color;
+    ctx.lineCap = "round";
+
+    // legs
+    line(x, hipY, x - 16*scale, y, 6);
+    line(x, hipY, x + 16*scale, y, 6);
+
+    // torso
+    line(x, hipY, x, chestY, 7);
+
+    // arms (pose changes while attacking)
+    const isAtk = !!p.atk;
+    const a = p.atk?.type || "";
+    const punch = isAtk && a==="punch";
+    const kick = isAtk && a==="kick";
+
+    // shoulder points
+    const shX = x, shY = chestY + 6*scale;
+
+    if (punch){
+      // one arm forward
+      line(shX, shY, shX + p.facing*34*scale, shY - 6*scale, 6);
+      line(shX, shY, shX - p.facing*18*scale, shY + 10*scale, 6);
+    } else {
+      line(shX, shY, shX + p.facing*18*scale, shY + 10*scale, 6);
+      line(shX, shY, shX - p.facing*18*scale, shY + 10*scale, 6);
+    }
+
+    // head
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, neckY - headR + 6*scale, headR, 0, Math.PI*2);
+    ctx.fill();
+
+    // kick effect (leg extended)
+    if (kick){
+      ctx.strokeStyle = color;
+      line(x, hipY, x + p.facing*38*scale, hipY + 6*scale, 7);
+    }
+
+    // hitbox flash when stunned
+    if (p.stun>0){
+      ctx.globalAlpha = 0.25;
+      ctx.fillStyle = color;
+      ctx.fillRect(x-28, y-110, 56, 110);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function draw(){
+    const w = W(), h = H();
+    // bg
+    ctx.clearRect(0,0,w,h);
+    const g = ctx.createLinearGradient(0,0,0,h);
+    g.addColorStop(0,"#0b1020");
+    g.addColorStop(1,"#0a1a3a");
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,w,h);
+
+    // ground
+    ctx.fillStyle = "rgba(255,255,255,.10)";
+    ctx.fillRect(0, groundY(), w, 4);
+
+    // arena lights
+    ctx.globalAlpha = 0.12;
+    for (let i=0;i<7;i++){
+      const x = (i+1)*w/8;
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(x, 0, 2, groundY());
+    }
+    ctx.globalAlpha = 1;
+
+    // fighters
+    drawFighter(p1, "#2b5cff");
+    drawFighter(p2, "#ff3355");
+
+    // center text
+    ctx.globalAlpha = 0.12;
+    ctx.fillStyle = "#fff";
+    ctx.font = "800 42px system-ui, Arial";
+    ctx.textAlign = "center";
+    ctx.fillText("STICKMAN FIGHT", w/2, 70);
+    ctx.globalAlpha = 1;
+
+    // KO overlay
+    if (over){
+      ctx.globalAlpha = 0.18;
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0,0,w,h);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#fff";
+      ctx.font = "900 56px system-ui, Arial";
+      ctx.fillText("K.O.", w/2, h/2);
+    }
+  }
+
+  function loop(){
+    resize();
+    const now = performance.now();
+    const dt = Math.min(0.033, (now - lastTime)/1000);
+    lastTime = now;
+    step(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  restartBtn.addEventListener("click", reset);
+
+  // Start
+  reset();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
